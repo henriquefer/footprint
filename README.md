@@ -30,9 +30,14 @@ the first start:
 macOS hides Mail, Messages, the Trash and other folders from apps. Without access, the sizes are too
 low and some items are missing.
 
-Turn on Footprint in **System Settings > Privacy & Security > Full Disk Access**, then start the app
-again. If it is not in the list, add it with the **+** button. After you install a new build with an
-ad hoc signature, remove the old entry and add the app again.
+1. Turn on Footprint in **System Settings > Privacy & Security > Full Disk Access**. If it is not in
+   the list, add it with the **+** button.
+2. If macOS asks for folders (macOS 27.3 and later), allow the full disk and not only some folders.
+3. Quit Footprint and open it again. macOS gives the access only when the app starts.
+
+An ad hoc signature gives each build its own identity. So after an update the switch can be on while
+macOS refuses the new build. Then click **Reset Permission** in Footprint, or remove the entry with
+the **-** button, and turn on the access again.
 
 ## Build
 

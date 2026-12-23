@@ -26,7 +26,7 @@ final class AppModel {
     /// The result of the last action.
     var notice: Notice?
     private(set) var deletionPolicy = DeletionPolicy(home: NSHomeDirectory())
-    private(set) var hasFullDiskAccess = FullDiskAccess.isGranted
+    let access = AccessGuide()
 
     @ObservationIgnored private var observers: [any NSObjectProtocol] = []
 
@@ -120,7 +120,7 @@ final class AppModel {
                 forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main
             ) { [weak self] _ in
                 MainActor.assumeIsolated {
-                    self?.hasFullDiskAccess = FullDiskAccess.isGranted
+                    self?.access.appBecameActive()
                     self?.refreshVolumes()
                 }
             })

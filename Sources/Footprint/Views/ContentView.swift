@@ -11,7 +11,7 @@ struct ContentView: View {
                 .navigationSplitViewColumnWidth(min: 200, ideal: 230, max: 320)
         } detail: {
             VStack(spacing: 0) {
-                if !model.hasFullDiskAccess { AccessBanner() }
+                if let step = model.access.step { AccessBanner(guide: model.access, step: step) }
                 if let notice = model.notice { NoticeBanner(notice: notice) }
                 detail
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -100,14 +100,43 @@ private struct UsageBar: View {
 }
 
 private struct AccessBanner: View {
+    let guide: AccessGuide
+    let step: AccessGuide.Step
+
     var body: some View {
         Banner(symbolName: "lock.shield", color: Theme.warning) {
-            Text("Footprint needs Full Disk Access to show everything")
-                .fontWeight(.medium)
-            Text("Without it, macOS hides the Trash, Mail and other folders. Turn on Footprint, then open it again.")
-                .foregroundStyle(.secondary)
+            Text(title).fontWeight(.medium)
+            Text(message).foregroundStyle(.secondary)
         } actions: {
-            Button("Open Settings") { FullDiskAccess.openSettings() }
+            switch step {
+            case .turnOn:
+                Button("Open Settings") { guide.openSettings() }
+            case .reopen:
+                Button("Open Settings") { guide.openSettings() }
+                Button("Reopen Footprint") { guide.reopenApp() }
+            case .reset:
+                Button("Reset Permission") { Task { await guide.reset() } }
+            }
+            CloseButton { guide.hide() }
+        }
+    }
+
+    private var title: String {
+        switch step {
+        case .turnOn: "Footprint needs Full Disk Access to show everything"
+        case .reopen: "Reopen Footprint after you turn on Full Disk Access"
+        case .reset: "macOS still gives no access to Footprint"
+        }
+    }
+
+    private var message: String {
+        switch step {
+        case .turnOn:
+            "Without it, macOS hides the Trash, Mail and other folders. Turn on Footprint in Privacy & Security > Full Disk Access."
+        case .reopen:
+            "macOS gives the access only when the app starts. If Footprint is not in the list, add it with the + button."
+        case .reset:
+            "The permission can be for an earlier version of the app, or for some folders only. Reset it, then turn on full access again."
         }
     }
 }
@@ -146,14 +175,22 @@ private struct NoticeBanner: View {
                     model.notice = nil
                 }
             }
-            Button { model.notice = nil } label: {
-                Label("Close", systemImage: "xmark")
-                    .labelStyle(.iconOnly)
-                    .frame(width: 24, height: 24)
-                    .contentShape(.rect)
-            }
-            .buttonStyle(.borderless)
+            CloseButton { model.notice = nil }
         }
+    }
+}
+
+private struct CloseButton: View {
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Label("Close", systemImage: "xmark")
+                .labelStyle(.iconOnly)
+                .frame(width: 24, height: 24)
+                .contentShape(.rect)
+        }
+        .buttonStyle(.borderless)
     }
 }
 
