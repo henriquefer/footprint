@@ -9,8 +9,6 @@ import Glibc
 public struct ScanOptions: Sendable {
     /// Files smaller than this have no node of their own. Their size still counts in their folder.
     public var minimumNodeSize: Int64 = 64 * 1024
-    /// Also ask the file system how much space a deletion would free. Slower.
-    public var measuresReclaimable = false
     public var threadCount = ScanOptions.defaultThreadCount
 
     public init() {}
@@ -29,9 +27,6 @@ public struct ScanProgress: Sendable {
 
 public struct ScanResult: Sendable {
     public var tree: FileTree
-    /// Bytes that become free when the scanned item is deleted. Blocks that a snapshot, a clone or
-    /// a hard link outside the item still uses are not included. `nil` when it was not measured.
-    public let reclaimable: Int64?
     public let unreadableCount: Int
     /// The first unreadable folders. The list has a size limit, the count does not.
     public let unreadablePaths: [String]
@@ -39,6 +34,27 @@ public struct ScanResult: Sendable {
     public let sharedBytes: Int64
     public let duration: TimeInterval
     public let date: Date
+}
+
+/// The bytes that become free when some items are deleted.
+public struct ReclaimableSize: Sendable, Equatable {
+    /// One of the measured items, as it is on the disk now.
+    public struct Item: Sendable, Equatable {
+        public var allocated: Int64
+        /// The latest change of the item or of anything inside it.
+        public var modified: Date?
+    }
+
+    /// The items by path. An item that no longer exists is missing.
+    public var items: [String: Item] = [:]
+    /// Blocks that nothing else uses. Blocks that a snapshot, a clone or a hard link outside the
+    /// items still uses are not included.
+    public var certain: Int64 = 0
+    /// Blocks that only clones inside the items share. They also become free, unless the volume has
+    /// a snapshot: the file system does not tell if a snapshot uses them.
+    public var sharedInside: Int64 = 0
+
+    public init() {}
 }
 
 public enum ScanError: Error, Equatable {
@@ -64,13 +80,28 @@ public struct DiskScanner: Sendable {
     ) async throws -> ScanResult {
         try Task.checkCancellation()
         let session = try ScanSession(path: path, options: options, progress: progress)
-        return try await withTaskCancellationHandler {
+        return try await run(session).makeResult()
+    }
+
+    /// Asks the file system how much space the deletion of all these items together frees.
+    ///
+    /// The items can be on different volumes. One must not be inside another.
+    public func measureReclaimable(_ paths: [String]) async throws -> ReclaimableSize {
+        try Task.checkCancellation()
+        var options = options
+        options.minimumNodeSize = .max
+        return try await run(ScanSession(measuring: paths, options: options)).makeReclaimableSize()
+    }
+
+    private func run(_ session: ScanSession) async throws -> ScanSession {
+        try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
                 session.start { continuation.resume(with: $0) }
             }
         } onCancel: {
             session.cancel()
         }
+        return session
     }
 }
 
@@ -79,17 +110,24 @@ private final class ScanSession: @unchecked Sendable {
     private struct WorkItem {
         var node: UInt32
         var path: String
+        var device: Int32
     }
 
     private struct ObjectKey: Hashable {
         var device: Int32
         var identifier: UInt64
+        var isClone: Bool
     }
 
-    private struct LinkCount {
-        var seen: UInt32
+    /// The hard links of one file, or the clones of one file.
+    private struct SharedGroup {
+        var index: UInt32
+        var isClone: Bool
+        var allocated: Int64
+        var seen: UInt32 = 0
         var total: UInt32
-        var privateSize: Int64
+        /// For hard links the private size of the file. For clones the sum of all private sizes.
+        var privateSize: Int64 = 0
     }
 
     /// Everything that one thread found in one folder.
@@ -97,15 +135,15 @@ private final class ScanSession: @unchecked Sendable {
         struct Shared {
             var node: Int?
             var key: ObjectKey
-            var isClone: Bool
-            var linkCount: UInt32
+            var total: UInt32
             var allocated: Int64
             var privateSize: Int64
         }
 
         var nodes: [FileTree.Node] = []
         var names: [UInt8] = []
-        var folders: [(node: Int, path: String)] = []
+        /// `link` is set for a folder that can have hard links.
+        var folders: [(node: Int, path: String, link: ObjectKey?)] = []
         var shared: [Shared] = []
         var folded = Totals()
         var itemCount = 0
@@ -140,7 +178,9 @@ private final class ScanSession: @unchecked Sendable {
     private let options: ScanOptions
     private let progressHandler: (@Sendable (ScanProgress) -> Void)?
     private let rootPath: String
-    private let rootDevice: Int32
+    private let measuresReclaimable: Bool
+    /// The items of a measurement. Each has one node, in the same order.
+    private var measuredPaths: [String] = []
     private let startDate = Date()
 
     private let condition = NSCondition()
@@ -150,15 +190,16 @@ private final class ScanSession: @unchecked Sendable {
     private var isCancelled = false
     private var nodes: ContiguousArray<FileTree.Node> = []
     private var names: ContiguousArray<UInt8> = []
-    private var seenLinks: [ObjectKey: LinkCount] = [:]
-    private var seenClones: Set<ObjectKey> = []
+    private var sharedGroups: [ObjectKey: SharedGroup] = [:]
+    private var sharedFiles: ContiguousArray<FileTree.SharedFile> = []
+    private var seenFolders: Set<ObjectKey> = []
     private var sharedBytes: Int64 = 0
     private var reclaimable: Int64 = 0
     private var unreadableCount = 0
     private var unreadablePaths: [String] = []
     private var progress = ScanProgress()
     private var lastProgressDate = Date.distantPast
-    private var completion: ((Result<ScanResult, any Error>) -> Void)?
+    private var completion: ((Result<Void, any Error>) -> Void)?
 
     init(
         path: String,
@@ -167,33 +208,56 @@ private final class ScanSession: @unchecked Sendable {
     ) throws {
         self.options = options
         self.progressHandler = progress
+        measuresReclaimable = false
 
         // Resolve a symbolic link in the starting path. The scan itself never follows links.
         let resolved = PathTools.resolvingSymbolicLinks(path)
         rootPath = resolved
 
-        let reader = DirectoryReaders.make(includePrivateSize: options.measuresReclaimable)
-        let root: (node: FileTree.Node, device: Int32, privateSize: Int64)
+        let root: (node: FileTree.Node, device: Int32)
         do {
-            root = try reader.probe(path: resolved) { entry in
-                let node = Self.makeNode(entry, parent: 0, nameOffset: 0, isPackage: false)
-                return (node, entry.deviceID, entry.privateSize ?? entry.allocatedSize)
+            root = try DirectoryReaders.make(includePrivateSize: false).probe(path: resolved) { entry in
+                (Self.makeNode(entry, parent: 0, nameOffset: 0, isPackage: false), entry.deviceID)
             }
         } catch {
             throw ScanError.cannotOpen(path: resolved, code: error.code)
         }
-        rootDevice = root.device
         nodes.append(root.node)
-        if root.node.flags.contains(.directory) {
-            if !root.node.flags.contains(.dataless) {
-                queue.append(WorkItem(node: 0, path: resolved))
-            }
-        } else {
-            reclaimable = root.privateSize
+        if root.node.flags.contains(.directory), !root.node.flags.contains(.dataless) {
+            queue.append(WorkItem(node: 0, path: resolved, device: root.device))
         }
     }
 
-    func start(completion: @escaping (Result<ScanResult, any Error>) -> Void) {
+    /// Puts all the items in one folder that exists only in memory. So links and clones across the
+    /// items count together.
+    init(measuring paths: [String], options: ScanOptions) {
+        var paths = paths
+        self.options = options
+        progressHandler = nil
+        measuresReclaimable = true
+        rootPath = ""
+        nodes.append(FileTree.Node(parent: 0, nameOffset: 0, nameLength: 0, flags: .directory))
+
+        let reader = DirectoryReaders.make(includePrivateSize: true)
+        var batch = Batch()
+        // An item can disappear before this step. It frees nothing then.
+        paths.removeAll { path in
+            let entry = try? reader.probe(path: path) { $0 }
+            guard var entry, !entry.isMountPoint else { return true }
+            let folder = WorkItem(
+                node: 0, path: (path as NSString).deletingLastPathComponent, device: entry.deviceID)
+            Array((path as NSString).lastPathComponent.utf8).withUnsafeBytes { bytes in
+                entry.name = bytes
+                collect(entry, in: folder, into: &batch)
+            }
+            return false
+        }
+        measuredPaths = paths
+        activeWorkers = 1
+        commit(batch, item: WorkItem(node: 0, path: "", device: 0), failure: nil)
+    }
+
+    func start(completion: @escaping (Result<Void, any Error>) -> Void) {
         condition.lock()
         self.completion = completion
         runningThreads = max(1, options.threadCount)
@@ -213,14 +277,18 @@ private final class ScanSession: @unchecked Sendable {
         isCancelled = true
         queue.removeAll()
         condition.broadcast()
+        // Do not wait for the threads. A network disk that does not answer can block them for long.
+        let completion = completion
+        self.completion = nil
         condition.unlock()
+        completion?(.failure(CancellationError()))
     }
 
     // MARK: Worker
 
     private func work() {
         ThreadPolicy.preventSideEffects()
-        let reader = DirectoryReaders.make(includePrivateSize: options.measuresReclaimable)
+        let reader = DirectoryReaders.make(includePrivateSize: measuresReclaimable)
         var batch = Batch()
 
         while let item = nextItem() {
@@ -273,11 +341,13 @@ private final class ScanSession: @unchecked Sendable {
 
     private func collect(_ entry: DirectoryEntry, in item: WorkItem, into batch: inout Batch) {
         // A mounted volume or an automounter folder is not part of this volume.
-        if entry.kind == .directory, entry.isMountPoint || entry.deviceID != rootDevice { return }
+        if entry.kind == .directory, entry.isMountPoint || entry.deviceID != item.device { return }
 
         batch.itemCount += 1
         let isDirectory = entry.kind == .directory
-        let needsNode = isDirectory || max(entry.allocatedSize, entry.logicalSize) >= options.minimumNodeSize
+        let isMeasuredItem = measuresReclaimable && item.node == 0
+        let needsNode = isDirectory || isMeasuredItem
+            || max(entry.allocatedSize, entry.logicalSize) >= options.minimumNodeSize
 
         var nodeIndex: Int?
         if needsNode {
@@ -290,12 +360,16 @@ private final class ScanSession: @unchecked Sendable {
             if isDirectory, !entry.isDataless {
                 let name = String(decoding: entry.name, as: UTF8.self)
                 let path = item.path == "/" ? "/" + name : item.path + "/" + name
-                batch.folders.append((batch.nodes.count - 1, path))
+                let link = entry.linkCount > 1
+                    ? ObjectKey(device: entry.deviceID, identifier: entry.fileID, isClone: false) : nil
+                batch.folders.append((batch.nodes.count - 1, path, link))
             }
         } else {
             batch.folded.allocated += entry.allocatedSize
-            batch.folded.logical += entry.logicalSize
-            batch.folded.cloudOnly += entry.isDataless ? entry.logicalSize : 0
+            batch.folded.logical = clampedSum(batch.folded.logical, entry.logicalSize)
+            if entry.isDataless {
+                batch.folded.cloudOnly = clampedSum(batch.folded.cloudOnly, entry.logicalSize)
+            }
             batch.folded.fileCount += 1
             batch.folded.modified = max(batch.folded.modified, UInt32(clamping: entry.modified))
             batch.folded.accessed = max(batch.folded.accessed, UInt32(clamping: entry.accessed))
@@ -310,9 +384,9 @@ private final class ScanSession: @unchecked Sendable {
                 Batch.Shared(
                     node: nodeIndex,
                     key: ObjectKey(
-                        device: entry.deviceID, identifier: isClone ? entry.cloneID : entry.fileID),
-                    isClone: isClone,
-                    linkCount: entry.linkCount,
+                        device: entry.deviceID, identifier: isClone ? entry.cloneID : entry.fileID,
+                        isClone: isClone),
+                    total: isClone ? entry.cloneCount : entry.linkCount,
                     allocated: entry.allocatedSize,
                     privateSize: privateSize))
         } else {
@@ -348,9 +422,12 @@ private final class ScanSession: @unchecked Sendable {
     private func commit(_ found: Batch, item: WorkItem, failure: ReadFailure?) {
         var batch = found
         condition.lock()
+        let firstChild = UInt32(nodes.count)
 
         // Count shared blocks once: keep the first hard link or clone, set the others to zero.
-        for shared in batch.shared where !isFirst(shared) {
+        for shared in batch.shared {
+            let node = shared.node.map { firstChild + UInt32($0) } ?? item.node
+            guard !isFirst(shared, node: node) else { continue }
             sharedBytes += shared.allocated
             batch.allocated -= shared.allocated
             if let node = shared.node {
@@ -363,7 +440,6 @@ private final class ScanSession: @unchecked Sendable {
         }
         reclaimable += batch.reclaimable
 
-        let firstChild = UInt32(nodes.count)
         let nameBase = UInt32(names.count)
         for var node in batch.nodes {
             node.nameOffset += nameBase
@@ -375,21 +451,28 @@ private final class ScanSession: @unchecked Sendable {
         nodes[parent].firstChild = firstChild
         nodes[parent].childCount = UInt32(batch.nodes.count)
         nodes[parent].allocated += batch.folded.allocated
-        nodes[parent].logical += batch.folded.logical
-        nodes[parent].cloudOnly += batch.folded.cloudOnly
+        nodes[parent].logical = clampedSum(nodes[parent].logical, batch.folded.logical)
+        nodes[parent].cloudOnly = clampedSum(nodes[parent].cloudOnly, batch.folded.cloudOnly)
         nodes[parent].shared += batch.folded.shared
         nodes[parent].fileCount += batch.folded.fileCount
         nodes[parent].modified = max(nodes[parent].modified, batch.folded.modified)
         nodes[parent].accessed = max(nodes[parent].accessed, batch.folded.accessed)
 
-        if failure != nil {
+        if let failure, [ENOENT, ENOTDIR].contains(failure.code), item.node != 0 {
+            // Another program deleted the folder during the scan.
+            nodes[parent].flags.insert(.removed)
+        } else if failure != nil {
             nodes[parent].flags.insert(.unreadable)
             unreadableCount += 1
             if unreadablePaths.count < Self.unreadablePathLimit { unreadablePaths.append(item.path) }
         }
         if !isCancelled {
             for folder in batch.folders {
-                queue.append(WorkItem(node: firstChild + UInt32(folder.node), path: folder.path))
+                // Old Time Machine disks have hard links to folders. Read each folder once.
+                if let link = folder.link, !seenFolders.insert(link).inserted { continue }
+                queue.append(
+                    WorkItem(
+                        node: firstChild + UInt32(folder.node), path: folder.path, device: item.device))
             }
         }
 
@@ -397,7 +480,7 @@ private final class ScanSession: @unchecked Sendable {
         progress.allocated += batch.allocated
         progress.currentPath = item.path
         var update: ScanProgress?
-        if progressHandler != nil {
+        if progressHandler != nil, !isCancelled {
             let now = Date()
             if now.timeIntervalSince(lastProgressDate) >= Self.progressInterval {
                 lastProgressDate = now
@@ -417,18 +500,20 @@ private final class ScanSession: @unchecked Sendable {
     }
 
     /// Records a hard link or a clone. Returns `true` when its blocks were not counted before.
-    private func isFirst(_ shared: Batch.Shared) -> Bool {
-        if shared.isClone {
-            reclaimable += shared.privateSize
-            return seenClones.insert(shared.key).inserted
-        }
-        if seenLinks[shared.key] != nil {
-            seenLinks[shared.key]!.seen += 1
-            return false
-        }
-        seenLinks[shared.key] = LinkCount(
-            seen: 1, total: shared.linkCount, privateSize: shared.privateSize)
-        return true
+    private func isFirst(_ shared: Batch.Shared, node: UInt32) -> Bool {
+        let isClone = shared.key.isClone
+        let new = SharedGroup(
+            index: UInt32(sharedGroups.count), isClone: isClone, allocated: shared.allocated,
+            total: shared.total)
+        var group = sharedGroups[shared.key] ?? new
+        group.seen += 1
+        group.privateSize = isClone ? group.privateSize + shared.privateSize : shared.privateSize
+        sharedGroups[shared.key] = group
+        sharedFiles.append(
+            FileTree.SharedFile(
+                group: group.index, node: node, allocated: shared.allocated,
+                isCounted: group.seen == 1))
+        return group.seen == 1
     }
 
     // MARK: Completion
@@ -441,42 +526,69 @@ private final class ScanSession: @unchecked Sendable {
             return
         }
         self.completion = nil
-        let result: Result<ScanResult, any Error>
-        if isCancelled {
-            result = .failure(CancellationError())
-        } else {
-            result = .success(makeResult())
-        }
+        let wasCancelled = isCancelled
         condition.unlock()
-        completion(result)
+        completion(wasCancelled ? .failure(CancellationError()) : .success(()))
     }
 
-    private func makeResult() -> ScanResult {
+    /// Call this only after the scan is complete. No thread uses the state then.
+    func makeReclaimableSize() -> ReclaimableSize {
+        var size = ReclaimableSize()
+        size.certain = reclaimable
+        for group in sharedGroups.values {
+            let isComplete = group.total > 0 && group.seen >= group.total
+            if group.isClone {
+                size.certain += group.privateSize
+                if isComplete { size.sharedInside += max(0, group.allocated - group.privateSize) }
+            } else if isComplete {
+                // The blocks become free only when all links of the file are deleted.
+                size.certain += group.privateSize
+            }
+        }
+        let tree = makeResult().tree
+        for (offset, path) in measuredPaths.enumerated() {
+            let node = FileTree.NodeID(index: UInt32(offset + 1))
+            guard !tree.nodes[offset + 1].flags.contains(.removed) else { continue }
+            let info = tree.info(node)
+            size.items[path] = ReclaimableSize.Item(allocated: info.allocated, modified: info.modified)
+        }
+        return size
+    }
+
+    /// Call this only after the scan is complete. No thread uses the state then.
+    func makeResult() -> ScanResult {
         // Children come after their parent, so one reverse pass adds up all the totals.
         for index in stride(from: nodes.count - 1, to: 0, by: -1) {
             let node = nodes[index]
+            guard !node.flags.contains(.removed) else { continue }
             let parent = Int(node.parent)
             nodes[parent].allocated += node.allocated
-            nodes[parent].logical += node.logical
-            nodes[parent].cloudOnly += node.cloudOnly
+            nodes[parent].logical = clampedSum(nodes[parent].logical, node.logical)
+            nodes[parent].cloudOnly = clampedSum(nodes[parent].cloudOnly, node.cloudOnly)
             nodes[parent].shared += node.shared
             nodes[parent].fileCount += node.fileCount
             nodes[parent].modified = max(nodes[parent].modified, node.modified)
             nodes[parent].accessed = max(nodes[parent].accessed, node.accessed)
         }
 
-        // Blocks of a hard-linked file become free only when all its links are deleted.
-        for link in seenLinks.values where link.seen >= link.total {
-            reclaimable += link.privateSize
-        }
+        // A file that shares its blocks only with files outside the scan needs no record.
+        var memberCounts = ContiguousArray<UInt32>(repeating: 0, count: sharedGroups.count)
+        for group in sharedGroups.values { memberCounts[Int(group.index)] = group.seen }
+        let sharedFiles = sharedFiles.filter { memberCounts[Int($0.group)] > 1 }
 
         return ScanResult(
-            tree: FileTree(rootPath: rootPath, nodes: nodes, names: names),
-            reclaimable: options.measuresReclaimable ? reclaimable : nil,
+            tree: FileTree(
+                rootPath: rootPath, nodes: nodes, names: names, sharedFiles: ContiguousArray(sharedFiles)),
             unreadableCount: unreadableCount,
             unreadablePaths: unreadablePaths,
             sharedBytes: sharedBytes,
             duration: Date().timeIntervalSince(startDate),
             date: startDate)
     }
+}
+
+/// Sparse files can have an apparent size near the limit of `Int64`, so their sum can be too large.
+private func clampedSum(_ first: Int64, _ second: Int64) -> Int64 {
+    let (sum, overflow) = first.addingReportingOverflow(max(0, second))
+    return overflow ? .max : sum
 }

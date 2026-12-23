@@ -21,6 +21,7 @@ final class BulkDirectoryReader: DirectoryReader {
         static let error: UInt32 = 0x2000_0000
         static let returnedAttributes: UInt32 = 0x8000_0000
 
+        static let directoryLinkCount: UInt32 = 0x0000_0001
         static let directoryMountStatus: UInt32 = 0x0000_0004
 
         static let fileLinkCount: UInt32 = 0x0000_0001
@@ -30,6 +31,7 @@ final class BulkDirectoryReader: DirectoryReader {
         static let extendedPrivateSize: UInt32 = 0x0000_0008
         static let extendedCloneID: UInt32 = 0x0000_0100
         static let extendedFlags: UInt32 = 0x0000_0200
+        static let extendedCloneCount: UInt32 = 0x0000_1000
     }
 
     private static let optionNoFollow: UInt32 = 0x0000_0001
@@ -48,11 +50,11 @@ final class BulkDirectoryReader: DirectoryReader {
         attributes.commonattr =
             Attr.returnedAttributes | Attr.name | Attr.deviceID | Attr.objectType
             | Attr.modificationTime | Attr.accessTime | Attr.flags | Attr.fileID
-        attributes.dirattr = Attr.directoryMountStatus
+        attributes.dirattr = Attr.directoryLinkCount | Attr.directoryMountStatus
         attributes.fileattr = Attr.fileLinkCount | Attr.fileTotalSize | Attr.fileAllocatedSize
         attributes.forkattr = Attr.extendedCloneID | Attr.extendedFlags
         if includePrivateSize {
-            attributes.forkattr |= Attr.extendedPrivateSize
+            attributes.forkattr |= Attr.extendedPrivateSize | Attr.extendedCloneCount
         }
     }
 
@@ -160,6 +162,7 @@ final class BulkDirectoryReader: DirectoryReader {
         }
         if common & Attr.fileID != 0 { entry.fileID = cursor.next(UInt64.self) }
 
+        if directory & Attr.directoryLinkCount != 0 { entry.linkCount = cursor.next(UInt32.self) }
         if directory & Attr.directoryMountStatus != 0 {
             entry.isMountPoint = cursor.next(UInt32.self) != 0
         }
@@ -176,6 +179,7 @@ final class BulkDirectoryReader: DirectoryReader {
         {
             entry.cloneID = cloneID
         }
+        if extended & Attr.extendedCloneCount != 0 { entry.cloneCount = cursor.next(UInt32.self) }
         return entry
     }
 }

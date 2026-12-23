@@ -130,10 +130,13 @@ final class ScannerTests: XCTestCase {
 
     func testMeasuresOneFile() async throws {
         let file = try folder.file("single.bin", size: 70_000)
-        let result = try await scan(file) { $0.measuresReclaimable = true }
+        let result = try await scan(file)
         XCTAssertEqual(result.tree.info(.root).allocated, try allocatedSize(file))
         XCTAssertEqual(result.tree.path(of: .root), file)
-        XCTAssertGreaterThanOrEqual(try XCTUnwrap(result.reclaimable), 70_000)
+
+        let size = try await DiskScanner().measureReclaimable([file])
+        XCTAssertGreaterThanOrEqual(size.certain, 70_000)
+        XCTAssertEqual(size.items[file]?.allocated, try allocatedSize(file))
     }
 
     func testHardLinkOutsideTheFolderFreesNothing() async throws {
@@ -142,10 +145,56 @@ final class ScannerTests: XCTestCase {
         try FileManager.default.linkItem(atPath: file, toPath: folder.path + "/shared.bin")
         try folder.file("own.bin", size: 100_000)
 
-        let result = try await scan { $0.measuresReclaimable = true }
-        XCTAssertGreaterThan(result.tree.info(.root).allocated, 500_000)
-        XCTAssertLessThan(try XCTUnwrap(result.reclaimable), 200_000)
-        XCTAssertGreaterThanOrEqual(try XCTUnwrap(result.reclaimable), 100_000)
+        let size = try await DiskScanner().measureReclaimable([folder.path])
+        XCTAssertGreaterThan(try XCTUnwrap(size.items[folder.path]).allocated, 500_000)
+        XCTAssertLessThan(size.certain, 200_000)
+        XCTAssertGreaterThanOrEqual(size.certain, 100_000)
+    }
+
+    func testHardLinksThatAreDeletedTogetherFreeTheirSpace() async throws {
+        let file = try folder.file("a/shared.bin", size: 500_000)
+        let link = try folder.folder("b") + "/shared.bin"
+        try FileManager.default.linkItem(atPath: file, toPath: link)
+
+        let one = try await DiskScanner().measureReclaimable([file])
+        XCTAssertEqual(one.certain, 0)
+        let both = try await DiskScanner().measureReclaimable([file, link])
+        XCTAssertEqual(both.certain, try allocatedSize(file))
+        let folders = try await DiskScanner().measureReclaimable([folder.path + "/a", folder.path + "/b"])
+        XCTAssertEqual(folders.certain, try allocatedSize(file))
+    }
+
+    func testMeasurementSkipsMissingItemsAndDoesNotFollowLinks() async throws {
+        let target = try folder.file("target.bin", size: 500_000)
+        let link = folder.path + "/link"
+        try FileManager.default.createSymbolicLink(atPath: link, withDestinationPath: target)
+
+        let size = try await DiskScanner().measureReclaimable([folder.path + "/missing", link])
+        XCTAssertLessThan(size.certain, 100_000)
+        XCTAssertEqual(Set(size.items.keys), [link])
+    }
+
+    func testRemainingCopyKeepsTheSizeAfterTheCountedCopyIsRemoved() async throws {
+        let first = try folder.file("a/shared.bin", size: 500_000)
+        let second = try folder.folder("b/c") + "/shared.bin"
+        try FileManager.default.linkItem(atPath: first, toPath: second)
+        let size = try allocatedSize(first)
+
+        for minimum in [Int64(0), .max] {
+            var tree = try await scan { $0.minimumNodeSize = minimum }.tree
+            XCTAssertEqual(tree.info(.root).allocated, size)
+            XCTAssertEqual(tree.info(.root).shared, size)
+            let folders = ["/a", "/b"].compactMap { tree.node(atPath: folder.path + $0) }
+            let counted = try XCTUnwrap(folders.first { tree.allocated($0) > 0 })
+            let other = try XCTUnwrap(folders.first { tree.allocated($0) == 0 })
+
+            tree.remove(counted)
+            XCTAssertEqual(tree.allocated(other), size)
+            XCTAssertEqual(tree.info(.root).allocated, size)
+            XCTAssertEqual(tree.info(.root).shared, 0)
+            tree.remove(other)
+            XCTAssertEqual(tree.info(.root).allocated, 0)
+        }
     }
 
     func testMissingFolderFails() async {
@@ -211,6 +260,32 @@ final class ScannerTests: XCTestCase {
         XCTAssertEqual(tree.info(.root).cloudOnly, 50_000)
     }
 
+    func testCloudOnlyFolderChangesAllItsFiles() async throws {
+        try folder.file("cloud/a/movie.mov", size: 50_000)
+        try folder.file("cloud/b.mov", size: 30_000)
+        let keep = try folder.file("keep.bin", size: 10_000)
+        var tree = try await scan().tree
+        let cloud = try XCTUnwrap(tree.node(atPath: folder.path + "/cloud"))
+        tree.markCloudOnly(cloud)
+        tree.markCloudOnly(cloud)
+
+        XCTAssertEqual(tree.info(.root).allocated, try allocatedSize(keep))
+        XCTAssertEqual(tree.info(.root).cloudOnly, 80_000)
+        XCTAssertEqual(tree.info(.root).logical, 90_000)
+        let inner = try XCTUnwrap(tree.node(atPath: folder.path + "/cloud/a"))
+        XCTAssertEqual(tree.allocated(inner), 0)
+    }
+
+    func testLargestFilesFiltersBeforeTheLimit() async throws {
+        for index in 1...5 { try folder.file("movie\(index).mov", size: 200_000 + index * 10_000) }
+        try folder.file("small.zip", size: 100_000)
+        let tree = try await scan().tree
+
+        let archives = tree.largestFiles(minimumSize: 50_000, limit: 2) { $0.category == .archive }
+        XCTAssertEqual(archives.map(\.name), ["small.zip"])
+        XCTAssertEqual(tree.largestFiles(minimumSize: 50_000, limit: 2).map(\.name), ["movie5.mov", "movie4.mov"])
+    }
+
     func testLargestFilesTreatsPackagesAsOneItem() async throws {
         try folder.file("Photos.photoslibrary/originals/1.jpg", size: 300_000)
         try folder.file("Photos.photoslibrary/originals/2.jpg", size: 300_000)
@@ -269,7 +344,7 @@ final class ScannerTests: XCTestCase {
         guard clonefile(original, folder.path + "/clone.bin", 0) == 0 else {
             throw XCTSkip("The volume does not support clones.")
         }
-        let result = try await scan { $0.measuresReclaimable = true }
+        let result = try await scan()
         XCTAssertEqual(result.tree.info(.root).logical, 10_000_000)
         XCTAssertEqual(result.tree.info(.root).allocated, try allocatedSize(original))
         XCTAssertEqual(result.sharedBytes, try allocatedSize(original))
@@ -282,8 +357,20 @@ final class ScannerTests: XCTestCase {
         guard clonefile(original, folder.path + "/clone.bin", 0) == 0 else {
             throw XCTSkip("The volume does not support clones.")
         }
-        let result = try await scan { $0.measuresReclaimable = true }
-        XCTAssertLessThan(try XCTUnwrap(result.reclaimable), 100_000)
+        let size = try await DiskScanner().measureReclaimable([folder.path])
+        XCTAssertLessThan(size.certain, 100_000)
+        XCTAssertEqual(size.sharedInside, 0)
+    }
+
+    func testClonesThatAreDeletedTogetherFreeTheirSpace() async throws {
+        let original = try folder.file("original.bin", size: 5_000_000)
+        let clone = folder.path + "/clone.bin"
+        guard clonefile(original, clone, 0) == 0 else {
+            throw XCTSkip("The volume does not support clones.")
+        }
+        let size = try await DiskScanner().measureReclaimable([original, clone])
+        XCTAssertEqual(size.certain + size.sharedInside, try allocatedSize(original))
+        XCTAssertGreaterThan(size.sharedInside, 4_900_000)
     }
 
     func testSparseFileUsesLittleSpace() async throws {

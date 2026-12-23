@@ -48,7 +48,8 @@ public struct LargeFile: Identifiable, Hashable, Sendable {
     public let accessed: Date?
     public let category: FileCategory
 
-    public var id: FileTree.NodeID { node }
+    /// The path, because the number of a node changes with each scan.
+    public var id: String { path }
 
     /// The latest use that the file system knows about.
     public var lastUsed: Date? {
@@ -62,7 +63,11 @@ extension FileTree {
     ///
     /// Counts a package, such as an app or a photo library, as one item. Its parts are not listed,
     /// because the deletion of one part breaks the package.
-    public func largestFiles(minimumSize: Int64, limit: Int = 1000) -> [LargeFile] {
+    ///
+    /// - Parameter isIncluded: Filters the items before the limit applies.
+    public func largestFiles(
+        minimumSize: Int64, limit: Int = 1000, where isIncluded: (LargeFile) -> Bool = { _ in true }
+    ) -> [LargeFile] {
         var candidates: [(id: NodeID, allocated: Int64)] = []
         visit { id, node in
             let isPackage = node.flags.contains(.package)
@@ -75,13 +80,21 @@ extension FileTree {
             return true
         }
         candidates.sort { ($0.allocated, $1.id.index) > ($1.allocated, $0.id.index) }
-        return candidates.prefix(limit).map { candidate in
-            let info = info(candidate.id)
-            let name = name(of: candidate.id)
-            return LargeFile(
-                node: candidate.id, name: name, path: path(of: candidate.id),
-                allocated: info.allocated, logical: info.logical, modified: info.modified,
-                accessed: info.accessed, category: FileCategory(fileName: name))
+        var files: [LargeFile] = []
+        for candidate in candidates {
+            guard files.count < limit else { break }
+            let file = largeFile(candidate.id)
+            if isIncluded(file) { files.append(file) }
         }
+        return files
+    }
+
+    private func largeFile(_ id: NodeID) -> LargeFile {
+        let info = info(id)
+        let name = name(of: id)
+        return LargeFile(
+            node: id, name: name, path: path(of: id), allocated: info.allocated,
+            logical: info.logical, modified: info.modified, accessed: info.accessed,
+            category: FileCategory(fileName: name))
     }
 }

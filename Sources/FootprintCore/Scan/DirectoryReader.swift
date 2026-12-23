@@ -20,6 +20,7 @@ struct DirectoryEntry {
     var allocatedSize: Int64 = 0
     /// Bytes that become free when the file is deleted. `nil` when the file system cannot tell.
     var privateSize: Int64?
+    /// Hard links to this object. A folder can have them on Mac OS Extended disks.
     var linkCount: UInt32 = 1
     var fileID: UInt64 = 0
     var deviceID: Int32 = 0
@@ -31,6 +32,8 @@ struct DirectoryEntry {
     var isMountPoint = false
     /// Files with the same non-zero identifier share all their blocks (APFS clones).
     var cloneID: UInt64 = 0
+    /// The number of files with this clone identifier. Zero when the file system cannot tell.
+    var cloneCount: UInt32 = 0
 }
 
 struct ReadFailure: Error {

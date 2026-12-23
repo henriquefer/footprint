@@ -39,6 +39,17 @@ public struct FileTree: Sendable {
         var shared: Int64 = 0
     }
 
+    /// One hard link or clone of a file that has more than one in the tree.
+    struct SharedFile: Sendable {
+        /// Files with the same number share their blocks.
+        var group: UInt32
+        /// The node of the file, or the node of its folder when the file is too small for a node.
+        var node: UInt32
+        var allocated: Int64
+        /// The blocks of the group count in this node. In the other nodes they count as `shared`.
+        var isCounted: Bool
+    }
+
     /// A read-only view of one node.
     public struct Info: Sendable {
         /// Bytes on the disk. Hard links and APFS clones count once.
@@ -68,6 +79,7 @@ public struct FileTree: Sendable {
 
     var nodes: ContiguousArray<Node>
     var names: ContiguousArray<UInt8>
+    var sharedFiles: ContiguousArray<SharedFile>
 
     // MARK: Reading
 
@@ -212,21 +224,70 @@ public struct FileTree: Sendable {
             ancestor.shared -= node.shared
             ancestor.fileCount -= min(ancestor.fileCount, node.fileCount)
         }
+        countRemainingCopies()
     }
 
-    /// Updates a node after its local copy was removed and only the cloud copy remains.
+    /// The removed item can be the one that counted the blocks of a clone or a hard link. Then the
+    /// blocks are still in use, so count them in another copy.
+    private mutating func countRemainingCopies() {
+        var uncounted: Set<UInt32> = []
+        for index in sharedFiles.indices where sharedFiles[index].isCounted {
+            guard isRemoved(sharedFiles[index].node) else { continue }
+            sharedFiles[index].isCounted = false
+            uncounted.insert(sharedFiles[index].group)
+        }
+        guard !uncounted.isEmpty else { return }
+        for index in sharedFiles.indices where uncounted.contains(sharedFiles[index].group) {
+            let file = sharedFiles[index]
+            guard !isRemoved(file.node) else { continue }
+            uncounted.remove(file.group)
+            sharedFiles[index].isCounted = true
+            updateBranch(from: file.node) { node in
+                node.allocated += file.allocated
+                node.shared -= file.allocated
+            }
+        }
+    }
+
+    private func isRemoved(_ index: UInt32) -> Bool {
+        var current = index
+        while current != 0 {
+            let node = nodes[Int(current)]
+            if node.flags.contains(.removed) { return true }
+            current = node.parent
+        }
+        return false
+    }
+
+    /// Updates an item after its local copies were removed and only the cloud copies remain.
     public mutating func markCloudOnly(_ id: NodeID) {
         let before = nodes[Int(id.index)]
-        guard !before.flags.contains(.directory), !before.flags.contains(.dataless) else { return }
-        nodes[Int(id.index)].allocated = 0
-        nodes[Int(id.index)].cloudOnly = before.logical
-        nodes[Int(id.index)].shared = 0
-        nodes[Int(id.index)].flags.insert(.dataless)
+        markSubtreeCloudOnly(id)
+        let after = nodes[Int(id.index)]
         updateAncestors(of: id) { ancestor in
-            ancestor.allocated -= before.allocated
-            ancestor.cloudOnly += before.logical
-            ancestor.shared -= before.shared
+            ancestor.allocated += after.allocated - before.allocated
+            ancestor.cloudOnly += after.cloudOnly - before.cloudOnly
+            ancestor.shared += after.shared - before.shared
         }
+    }
+
+    private mutating func markSubtreeCloudOnly(_ id: NodeID) {
+        var pending = [id]
+        while let current = pending.popLast() {
+            nodes[Int(current.index)].allocated = 0
+            nodes[Int(current.index)].cloudOnly = nodes[Int(current.index)].logical
+            nodes[Int(current.index)].shared = 0
+            if nodes[Int(current.index)].flags.contains(.directory) {
+                pending += children(of: current)
+            } else {
+                nodes[Int(current.index)].flags.insert(.dataless)
+            }
+        }
+    }
+
+    private mutating func updateBranch(from index: UInt32, _ change: (inout Node) -> Void) {
+        change(&nodes[Int(index)])
+        updateAncestors(of: NodeID(index: index), change)
     }
 
     private mutating func updateAncestors(of id: NodeID, _ change: (inout Node) -> Void) {
