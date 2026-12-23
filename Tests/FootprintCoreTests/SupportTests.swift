@@ -46,5 +46,9 @@ final class SupportTests: XCTestCase {
         XCTAssertFalse(PackageTypes.isPackage(name: ".app"))
         XCTAssertFalse(PackageTypes.isPackage(name: "app"))
         XCTAssertFalse(PackageTypes.isPackage(name: "folder.with.dots"))
+        XCTAssertFalse(PackageTypes.isPackage(name: "com.utmapp.UTM"))
+        XCTAssertFalse(PackageTypes.isPackage(name: "com.example.app"))
+        XCTAssertTrue(PackageTypes.isPackage(name: "com.example.helper.xpc"))
+        XCTAssertTrue(PackageTypes.isPackage(name: "Version 1.2.3.app"))
     }
 }

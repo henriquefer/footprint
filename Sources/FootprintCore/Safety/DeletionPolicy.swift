@@ -37,13 +37,17 @@ public struct DeletionPolicy: Sendable {
 
     private let home: String
     private let mountPoints: [String]
+    private let syncedFolders: [String]
 
     /// - Parameters:
     ///   - home: The home folder of the current user.
     ///   - mountPoints: The mount points of all volumes, for example `/Volumes/Backup`.
-    public init(home: String, mountPoints: [String] = []) {
+    ///   - syncedFolders: Folders outside the usual cloud locations that a cloud service keeps in
+    ///     sync, for example the Desktop.
+    public init(home: String, mountPoints: [String] = [], syncedFolders: [String] = []) {
         self.home = PathTools.removingTrailingSlashes(PathTools.resolvingSymbolicLinks(home))
         self.mountPoints = mountPoints.map(PathTools.removingTrailingSlashes)
+        self.syncedFolders = syncedFolders
     }
 
     public func verdict(for path: String) -> Verdict {
@@ -97,7 +101,7 @@ public struct DeletionPolicy: Sendable {
             "/Library/OSAnalytics", "/Library/Filesystems", "/Library/DirectoryServices",
             "/Library/Developer/CoreSimulator/Volumes",
             home + "/Library/Keychains", home + "/Library/Accounts",
-            home + "/Library/IdentityServices", home + "/Library/CloudStorage/.",
+            home + "/Library/IdentityServices",
         ]
         if system.contains(where: { PathTools.contains(folder: $0, path: path) }) { return true }
 
@@ -174,10 +178,8 @@ public struct DeletionPolicy: Sendable {
 
     private func caution(for path: String) -> Caution? {
         if isInTrash(path) { return nil }
-        for cloud in ["/Library/Mobile Documents", "/Library/CloudStorage"]
-        where PathTools.contains(folder: home + cloud, path: path) {
-            return .syncedWithCloud
-        }
+        let cloud = [home + "/Library/Mobile Documents", home + "/Library/CloudStorage"] + syncedFolders
+        if cloud.contains(where: { PathTools.contains(folder: $0, path: path) }) { return .syncedWithCloud }
         if PathTools.contains(folder: home + "/Library/Application Support/MobileSync", path: path) {
             return .deviceBackup
         }

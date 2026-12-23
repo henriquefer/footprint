@@ -36,6 +36,7 @@ public struct FileTree: Sendable {
         var allocated: Int64 = 0
         var logical: Int64 = 0
         var cloudOnly: Int64 = 0
+        var shared: Int64 = 0
     }
 
     /// A read-only view of one node.
@@ -46,6 +47,8 @@ public struct FileTree: Sendable {
         public let logical: Int64
         /// Bytes that exist only in the cloud.
         public let cloudOnly: Int64
+        /// Bytes that `allocated` leaves out, because another file with the same blocks counts them.
+        public let shared: Int64
         public let fileCount: Int
         /// The latest change of the item or of anything inside it.
         public let modified: Date?
@@ -77,6 +80,7 @@ public struct FileTree: Sendable {
             allocated: node.allocated,
             logical: node.logical,
             cloudOnly: node.cloudOnly,
+            shared: node.shared,
             fileCount: Int(node.fileCount),
             modified: node.modified == 0 ? nil : Date(timeIntervalSince1970: Double(node.modified)),
             accessed: node.accessed == 0 ? nil : Date(timeIntervalSince1970: Double(node.accessed)),
@@ -156,12 +160,13 @@ public struct FileTree: Sendable {
         var current = NodeID.root
         for component in path.dropFirst(base.count).split(separator: "/") {
             let wanted = Array(component.utf8)
-            let match = childRange(of: current).first { index in
-                let node = nodes[Int(index)]
-                return !node.flags.contains(.removed)
-                    && Int(node.nameLength) == wanted.count
-                    && nameBytes(of: node).elementsEqual(wanted)
-            }
+            let live = childRange(of: current).filter { !nodes[Int($0)].flags.contains(.removed) }
+            let match =
+                live.first { nameBytes(of: nodes[Int($0)]).elementsEqual(wanted) }
+                // One accented letter has two encodings, and the disk can use the other one.
+                // `String` compares the letters, not the bytes.
+                ?? (wanted.allSatisfy { $0 < 0x80 }
+                    ? nil : live.first { name(of: NodeID(index: $0)) == component })
             guard let match else { return nil }
             current = NodeID(index: match)
         }
@@ -204,6 +209,7 @@ public struct FileTree: Sendable {
             ancestor.allocated -= node.allocated
             ancestor.logical -= node.logical
             ancestor.cloudOnly -= node.cloudOnly
+            ancestor.shared -= node.shared
             ancestor.fileCount -= min(ancestor.fileCount, node.fileCount)
         }
     }
@@ -214,10 +220,12 @@ public struct FileTree: Sendable {
         guard !before.flags.contains(.directory), !before.flags.contains(.dataless) else { return }
         nodes[Int(id.index)].allocated = 0
         nodes[Int(id.index)].cloudOnly = before.logical
+        nodes[Int(id.index)].shared = 0
         nodes[Int(id.index)].flags.insert(.dataless)
         updateAncestors(of: id) { ancestor in
             ancestor.allocated -= before.allocated
             ancestor.cloudOnly += before.logical
+            ancestor.shared -= before.shared
         }
     }
 

@@ -1,5 +1,11 @@
 import Foundation
 
+#if canImport(Darwin)
+import Darwin
+#elseif canImport(Glibc)
+import Glibc
+#endif
+
 public struct ScanOptions: Sendable {
     /// Files smaller than this have no node of their own. Their size still counts in their folder.
     public var minimumNodeSize: Int64 = 64 * 1024
@@ -122,6 +128,7 @@ private final class ScanSession: @unchecked Sendable {
         var allocated: Int64 = 0
         var logical: Int64 = 0
         var cloudOnly: Int64 = 0
+        var shared: Int64 = 0
         var fileCount: UInt32 = 0
         var modified: UInt32 = 0
         var accessed: UInt32 = 0
@@ -224,11 +231,27 @@ private final class ScanSession: @unchecked Sendable {
                     collect(entry, in: item, into: &batch)
                 }
             } catch {
-                failure = error
+                failure = collectOwnTrash(in: item, reader: reader, into: &batch) ? nil : error
             }
             commit(batch, item: item, failure: failure)
         }
         finishThread()
+    }
+
+    /// macOS does not let a person list the Trash of an external disk, because it holds one folder
+    /// for each user. But the name of the person's own folder is known, and that folder is readable.
+    private func collectOwnTrash(
+        in item: WorkItem, reader: any DirectoryReader, into batch: inout Batch
+    ) -> Bool {
+        guard item.path.hasSuffix("/.Trashes") else { return false }
+        let name = String(getuid())
+        let entry = try? reader.probe(path: item.path + "/" + name) { $0 }
+        guard var entry, entry.kind == .directory else { return false }
+        Array(name.utf8).withUnsafeBytes { bytes in
+            entry.name = bytes
+            collect(entry, in: item, into: &batch)
+        }
+        return true
     }
 
     private func nextItem() -> WorkItem? {
@@ -332,8 +355,10 @@ private final class ScanSession: @unchecked Sendable {
             batch.allocated -= shared.allocated
             if let node = shared.node {
                 batch.nodes[node].allocated = 0
+                batch.nodes[node].shared = shared.allocated
             } else {
                 batch.folded.allocated -= shared.allocated
+                batch.folded.shared += shared.allocated
             }
         }
         reclaimable += batch.reclaimable
@@ -352,6 +377,7 @@ private final class ScanSession: @unchecked Sendable {
         nodes[parent].allocated += batch.folded.allocated
         nodes[parent].logical += batch.folded.logical
         nodes[parent].cloudOnly += batch.folded.cloudOnly
+        nodes[parent].shared += batch.folded.shared
         nodes[parent].fileCount += batch.folded.fileCount
         nodes[parent].modified = max(nodes[parent].modified, batch.folded.modified)
         nodes[parent].accessed = max(nodes[parent].accessed, batch.folded.accessed)
@@ -433,6 +459,7 @@ private final class ScanSession: @unchecked Sendable {
             nodes[parent].allocated += node.allocated
             nodes[parent].logical += node.logical
             nodes[parent].cloudOnly += node.cloudOnly
+            nodes[parent].shared += node.shared
             nodes[parent].fileCount += node.fileCount
             nodes[parent].modified = max(nodes[parent].modified, node.modified)
             nodes[parent].accessed = max(nodes[parent].accessed, node.accessed)

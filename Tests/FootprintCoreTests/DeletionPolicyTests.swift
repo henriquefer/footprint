@@ -91,6 +91,17 @@ final class DeletionPolicyTests: XCTestCase {
         }
     }
 
+    func testWarnsAboutSyncedDesktop() {
+        let policy = DeletionPolicy(home: "/Users/me", syncedFolders: ["/Users/me/Desktop"])
+        XCTAssertEqual(policy.verdict(for: "/Users/me/Desktop/a.pdf"), .caution(.syncedWithCloud))
+        XCTAssertEqual(policy.verdict(for: "/Users/me/Downloads/a.pdf"), .allowed)
+    }
+
+    func testContainerWithAnAppLikeIdentifierIsNotAPackage() {
+        let path = "/Users/me/Library/Containers/com.example.app/Data/Library/Caches"
+        XCTAssertEqual(policy.verdict(for: path), .allowed)
+    }
+
     func testLinkInThePathDoesNotHideAProtectedFolder() throws {
         let folder = try TemporaryFolder()
         try folder.folder("home/Library/Caches")

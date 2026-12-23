@@ -51,6 +51,9 @@ final class ScannerTests: XCTestCase {
             let path = folder.path + "/" + name
             let node = try XCTUnwrap(tree.node(atPath: path), name)
             XCTAssertEqual(tree.path(of: node), path)
+            // macOS stores accents in decomposed form, but other apps can use the composed form.
+            XCTAssertEqual(tree.node(atPath: path.precomposedStringWithCanonicalMapping), node, name)
+            XCTAssertEqual(tree.node(atPath: path.decomposedStringWithCanonicalMapping), node, name)
         }
         XCTAssertNil(tree.node(atPath: folder.path + "/missing"))
         XCTAssertNil(tree.node(atPath: "/somewhere/else"))
@@ -79,6 +82,7 @@ final class ScannerTests: XCTestCase {
         let result = try await scan()
         XCTAssertEqual(result.tree.info(.root).allocated, try allocatedSize(original))
         XCTAssertEqual(result.sharedBytes, try allocatedSize(original))
+        XCTAssertEqual(result.tree.info(.root).shared, try allocatedSize(original))
     }
 
     func testDoesNotFollowSymbolicLinks() async throws {
@@ -107,6 +111,21 @@ final class ScannerTests: XCTestCase {
         XCTAssertEqual(result.unreadablePaths, [locked])
         let node = try XCTUnwrap(result.tree.node(atPath: locked))
         XCTAssertTrue(result.tree.info(node).isUnreadable)
+    }
+
+    func testReadsTheTrashOfTheUserOnAnExternalDisk() async throws {
+        try XCTSkipIf(getuid() == 0, "The root user can read every folder.")
+        let trashes = try folder.folder(".Trashes")
+        let file = try folder.file(".Trashes/\(getuid())/deleted.bin", size: 200_000)
+        try FileManager.default.setAttributes([.posixPermissions: 0o333], ofItemAtPath: trashes)
+        defer {
+            try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: trashes)
+        }
+
+        let result = try await scan()
+        XCTAssertEqual(result.unreadablePaths, [])
+        XCTAssertEqual(result.tree.info(.root).allocated, try allocatedSize(file))
+        XCTAssertNotNil(result.tree.node(atPath: file))
     }
 
     func testMeasuresOneFile() async throws {
@@ -254,6 +273,7 @@ final class ScannerTests: XCTestCase {
         XCTAssertEqual(result.tree.info(.root).logical, 10_000_000)
         XCTAssertEqual(result.tree.info(.root).allocated, try allocatedSize(original))
         XCTAssertEqual(result.sharedBytes, try allocatedSize(original))
+        XCTAssertEqual(result.tree.info(.root).shared, try allocatedSize(original))
     }
 
     func testCloneFreesNothingWhileTheOriginalExists() async throws {
@@ -278,7 +298,7 @@ final class ScannerTests: XCTestCase {
         XCTAssertLessThan(info.allocated, 10_000_000)
     }
 
-    /// `du` is an independent implementation of the same count.
+    /// `du` is an independent implementation of nearly the same count.
     func testTotalMatchesDu() async throws {
         let target = "/System/Applications"
         let process = Process()
@@ -294,9 +314,12 @@ final class ScannerTests: XCTestCase {
             Int64(String(decoding: output, as: UTF8.self).split(separator: "\t").first ?? ""))
 
         let result = try await scan(target)
+        // `du` counts hard links once, but it counts every clone.
+        let smallest = Double(result.tree.info(.root).allocated)
+        let largest = Double(result.tree.info(.root).allocated + result.sharedBytes)
         let expected = Double(kilobytes * 1024)
-        let actual = Double(result.tree.info(.root).allocated + result.sharedBytes)
-        XCTAssertEqual(actual, expected, accuracy: expected * 0.01)
+        XCTAssertGreaterThan(expected, smallest * 0.99)
+        XCTAssertLessThan(expected, largest * 1.01)
     }
     #endif
 }

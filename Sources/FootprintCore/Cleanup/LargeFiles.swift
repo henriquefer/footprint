@@ -5,7 +5,7 @@ public enum FileCategory: String, CaseIterable, Sendable {
     case audio = "Audio"
     case image = "Images"
     case archive = "Archives"
-    case diskImage = "Disk Images & Installers"
+    case diskImage = "Disk Images"
     case document = "Documents"
     case virtualMachine = "Virtual Machines"
     case application = "Apps"
