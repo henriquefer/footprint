@@ -1,5 +1,9 @@
 import Foundation
 
+#if canImport(CoreGraphics)
+import CoreGraphics
+#endif
+
 /// Squarified treemap layout: every rectangle's area is proportional to its value, and rectangles
 /// stay close to squares, so that they are easy to compare and to click.
 public enum Treemap {
