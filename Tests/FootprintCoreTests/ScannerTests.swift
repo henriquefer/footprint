@@ -276,6 +276,37 @@ final class ScannerTests: XCTestCase {
         XCTAssertEqual(tree.allocated(inner), 0)
     }
 
+    func testRemovesSeveralItemsAndCountsNestedOnesOnce() async throws {
+        let inner = try folder.file("a/inner.bin", size: 300_000)
+        try folder.file("a/other.bin", size: 100_000)
+        let keep = try folder.file("keep.bin", size: 50_000)
+        var tree = try await scan().tree
+        let nodes = tree.nodes(atPaths: [folder.path + "/a", inner])
+        XCTAssertEqual(nodes.count, 2)
+        tree.remove(nodes)
+        XCTAssertEqual(tree.info(.root).allocated, try allocatedSize(keep))
+        XCTAssertEqual(tree.info(.root).fileCount, 1)
+    }
+
+    func testFindsManyNodesInOneFolder() async throws {
+        let paths = try (0..<20).map { try folder.file("many/file\($0).bin", size: 70_000) }
+        let tree = try await scan().tree
+        let found = tree.nodes(atPaths: paths + [folder.path + "/many/missing", folder.path + "/x/y"])
+        XCTAssertEqual(Set(found.map(tree.path(of:))), Set(paths))
+    }
+
+    func testStopReturnsAtOnce() async throws {
+        for index in 0..<200 { try folder.file("f\(index)/a.bin", size: 10) }
+        let path = folder.path
+        let task = Task { try await DiskScanner().scan(path) }
+        task.cancel()
+        do {
+            _ = try await task.value
+        } catch {
+            XCTAssertTrue(error is CancellationError, "\(error)")
+        }
+    }
+
     func testLargestFilesFiltersBeforeTheLimit() async throws {
         for index in 1...5 { try folder.file("movie\(index).mov", size: 200_000 + index * 10_000) }
         try folder.file("small.zip", size: 100_000)

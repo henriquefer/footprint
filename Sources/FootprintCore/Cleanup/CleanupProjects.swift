@@ -34,15 +34,6 @@ extension CleanupDiscovery {
     /// Large folders of tools. A project inside them is not the work of the person.
     private static let toolFolders: Set<String> = ["node_modules", "venv", "site-packages"]
 
-    /// Folders of cloud services. A deletion there also removes the files from the cloud.
-    private static let cloudFolderPrefixes = [
-        "dropbox", "google drive", "onedrive", "icloud drive", "creative cloud files", "nextcloud",
-        "owncloud", "pcloud", "proton drive", "synologydrive", "tresorit", "yandex.disk",
-    ]
-    private static let cloudFolderNames: Set<String> = [
-        "box", "box sync", "kdrive", "mega", "megasync", "seafile", "sync", "syncthing",
-    ]
-
     /// - Parameter known: Items that the rules found. The search does not enter them.
     mutating func projectItems(
         priority: Int, skipping known: Set<String>
@@ -87,8 +78,9 @@ extension CleanupDiscovery {
         }
         guard depth == 0 else { return true }
         let lower = name.lowercased()
-        return lower != "library" && !cloudFolderNames.contains(lower)
-            && !cloudFolderPrefixes.contains(where: lower.hasPrefix)
+        // A deletion in a cloud folder also removes the files from the cloud.
+        return lower != "library" && !lower.hasPrefix("icloud drive")
+            && !CloudFolders.isSyncedFolderName(lower)
     }
 
     private func projectItem(at path: String, priority: Int) -> CleanupCandidate {

@@ -185,6 +185,18 @@ public struct FileTree: Sendable {
         return current
     }
 
+    /// Finds the nodes for many paths. Reads each folder once, so a full folder stays fast.
+    public func nodes(atPaths paths: [String]) -> [NodeID] {
+        let groups = Dictionary(grouping: paths) { ($0 as NSString).deletingLastPathComponent }
+        return groups.flatMap { parentPath, paths -> [NodeID] in
+            guard paths.count > 8, let parent = node(atPath: parentPath) else {
+                return paths.compactMap(node(atPath:))
+            }
+            let wanted = Set(paths.map { ($0 as NSString).lastPathComponent })
+            return children(of: parent).filter { wanted.contains(name(of: $0)) }
+        }
+    }
+
     /// Visits every live node in top-down order. Return `false` to skip the node's descendants.
     func visit(_ body: (NodeID, Node) -> Bool) {
         var skipped = ContiguousArray(repeating: false, count: nodes.count)
@@ -213,9 +225,16 @@ public struct FileTree: Sendable {
     // MARK: Updating
 
     /// Removes a node after its item left the disk. Every ancestor's total becomes smaller.
-    public mutating func remove(_ id: NodeID) {
+    public mutating func remove(_ id: NodeID) { remove([id]) }
+
+    public mutating func remove(_ ids: [NodeID]) {
+        for id in ids { removeNode(id) }
+        countRemainingCopies()
+    }
+
+    private mutating func removeNode(_ id: NodeID) {
         let node = nodes[Int(id.index)]
-        guard id != .root, !node.flags.contains(.removed) else { return }
+        guard id != .root, !isRemoved(id.index) else { return }
         nodes[Int(id.index)].flags.insert(.removed)
         updateAncestors(of: id) { ancestor in
             ancestor.allocated -= node.allocated
@@ -224,7 +243,6 @@ public struct FileTree: Sendable {
             ancestor.shared -= node.shared
             ancestor.fileCount -= min(ancestor.fileCount, node.fileCount)
         }
-        countRemainingCopies()
     }
 
     /// The removed item can be the one that counted the blocks of a clone or a hard link. Then the

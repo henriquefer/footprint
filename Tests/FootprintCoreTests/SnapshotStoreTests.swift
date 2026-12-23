@@ -76,7 +76,7 @@ final class SnapshotStoreTests: XCTestCase {
                 ("com.apple.TimeMachine.2026-12-01-080000.backup", "B", false),
                 ("com.example.clone.1", "C", false),
             ]))
-        XCTAssertEqual(snapshots.map(\.origin), [.systemUpdate, .timeMachine, .other, .other])
+        XCTAssertEqual(snapshots.map(\.origin), [.systemUpdate, .timeMachine, .timeMachineBackup, .other])
         XCTAssertEqual(snapshots.map(\.isPurgeable), [false, true, false, false])
         XCTAssertEqual(snapshots[0].id, "EDE9B203-26BF-472C-BA65-45D7342CC987")
         XCTAssertNil(snapshots[0].date)

@@ -118,8 +118,10 @@ public enum SnapshotStore {
 
     private static func origin(of name: String) -> LocalSnapshot.Origin {
         if name.hasPrefix(updatePrefix) { return .systemUpdate }
-        // Names that end in ".backup" are backups on a Time Machine disk, not local snapshots.
-        if name.hasPrefix(timeMachinePrefix), name.hasSuffix(".local") { return .timeMachine }
+        if name.hasPrefix(timeMachinePrefix) {
+            if name.hasSuffix(".local") { return .timeMachine }
+            if name.hasSuffix(".backup") { return .timeMachineBackup }
+        }
         return .other
     }
 

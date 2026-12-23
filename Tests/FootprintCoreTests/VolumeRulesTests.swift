@@ -14,9 +14,28 @@ final class VolumeRulesTests: XCTestCase {
     }
 
     func testDeviceName() {
-        XCTAssertEqual(VolumeRules.deviceName(mountedFrom: "/dev/disk2s1s1"), "disk2s1s1")
+        XCTAssertEqual(VolumeRules.deviceName(mountedFrom: "/dev/disk2s1s1"), "disk2s1")
+        XCTAssertEqual(VolumeRules.deviceName(mountedFrom: "/dev/disk4s2"), "disk4s2")
         XCTAssertEqual(VolumeRules.deviceName(mountedFrom: "//me@server/share"), "")
         XCTAssertEqual(VolumeRules.deviceName(mountedFrom: "map auto_home"), "")
+    }
+
+    func testShowsOnlyDisksThatAPersonCanUse() {
+        func isVisible(_ path: String, type: String = "apfs", isLocal: Bool = true, isHidden: Bool) -> Bool {
+            VolumeRules.isVisible(
+                VolumeRules.Mount(path: path, source: "", type: type, isLocal: isLocal, isHidden: isHidden))
+        }
+        XCTAssertTrue(isVisible("/", isHidden: false))
+        XCTAssertTrue(isVisible("/Volumes/Photos", type: "exfat", isHidden: false))
+        XCTAssertTrue(isVisible("/Volumes/share", type: "smbfs", isLocal: false, isHidden: false))
+        // The files of a bootable copy are on its hidden data volume.
+        XCTAssertTrue(isVisible("/Volumes/Clone - Data", isHidden: true))
+
+        XCTAssertFalse(isVisible("/dev", type: "devfs", isHidden: true))
+        XCTAssertFalse(isVisible("/System/Volumes/Data", isHidden: true))
+        XCTAssertFalse(isVisible("/System/Volumes/Data/home", type: "autofs", isLocal: false, isHidden: true))
+        XCTAssertFalse(isVisible("/Volumes/hidden", type: "smbfs", isLocal: false, isHidden: true))
+        XCTAssertFalse(isVisible("/Volumes/a/b", isHidden: true))
     }
 
     func testDiskImage() {

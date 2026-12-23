@@ -2,6 +2,33 @@ import Foundation
 
 /// The decisions of `VolumeLister` that do not need macOS.
 enum VolumeRules {
+    /// One line of the mount table.
+    struct Mount: Equatable {
+        var path: String
+        /// For example `/dev/disk3s5` or `//me@server/share`.
+        var source: String
+        var type: String
+        var isLocal: Bool
+        /// Finder does not show the disk.
+        var isHidden: Bool
+        var isReadOnly = false
+        var capacity: Int64 = 0
+        var free: Int64 = 0
+
+        var name: String { (path as NSString).lastPathComponent }
+    }
+
+    /// Hides the internal volumes of macOS.
+    static func isVisible(_ mount: Mount) -> Bool {
+        if mount.path == "/" { return true }
+        if ["devfs", "autofs"].contains(mount.type) || mount.path.hasPrefix("/System/") { return false }
+        // Finder hides the data volume of another macOS, such as a bootable copy, but almost all
+        // files of that disk are on it. It is directly in `/Volumes`.
+        return !mount.isHidden
+            || (mount.isLocal && mount.type == "apfs"
+                && (mount.path as NSString).deletingLastPathComponent == "/Volumes")
+    }
+
     /// A short name for a `statfs` type such as `msdos`.
     static func fileSystemName(type: String, description: String?) -> String {
         let type = type.lowercased()
@@ -26,8 +53,10 @@ enum VolumeRules {
 
     /// `/dev/disk3s5` gives `disk3s5`. A network source such as `//me@server/share` gives nothing.
     static func deviceName(mountedFrom source: String) -> String {
-        if source.hasPrefix("/dev/") { return String(source.dropFirst(5)) }
-        return source.hasPrefix("disk") ? source : ""
+        let name = source.hasPrefix("/dev/") ? String(source.dropFirst(5)) : source
+        guard name.hasPrefix("disk") else { return "" }
+        // macOS starts from a snapshot, for example `disk3s1s1`. The volume is `disk3s1`.
+        return ContainerUsage.volumeDeviceID(name)
     }
 
     static func isDiskImage(deviceModel: String?, deviceProtocol: String?) -> Bool {

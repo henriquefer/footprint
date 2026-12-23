@@ -82,12 +82,81 @@ final class DeletionPolicyTests: XCTestCase {
             ("/Users/me/Library/CloudStorage/Dropbox/a.pdf", .syncedWithCloud),
             ("/Users/me/Pictures/Photos Library.photoslibrary", .personalLibrary),
             ("/Users/me/Library/Application Support/MobileSync/Backup/abc", .deviceBackup),
-            ("/Users/me/Library/Containers/com.apple.Notes", .ownedByApple),
-            ("/Users/me/Library/Group Containers/group.com.apple.notes", .ownedByApple),
+            ("/Users/me/Library/Containers/com.apple.Notes", .personalLibrary),
+            ("/Users/me/Library/Group Containers/group.com.apple.shortcuts", .ownedByApple),
             ("/Library/Application Support/Example", .sharedByAllUsers),
         ]
         for (path, caution) in expected {
             XCTAssertEqual(policy.verdict(for: path), .caution(caution), path)
+        }
+    }
+
+    func testBlocksFoldersThatHoldTheHomeFolderOrADisk() {
+        let policy = DeletionPolicy(home: "/Volumes/Data/Users/me", mountPoints: ["/Volumes/Data", "/data/mnt/disk"])
+        for path in [
+            "/Volumes/Data/Users", "/Volumes/Data/Users/me", "/Volumes/Data/Users/other", "/data", "/data/mnt",
+        ] {
+            XCTAssertFalse(policy.allowsDeletion(of: path), path)
+        }
+        XCTAssertEqual(policy.verdict(for: "/Volumes/Data/Movies"), .allowed)
+        XCTAssertEqual(policy.verdict(for: "/Volumes/Data/Users/me/Movies/a.mov"), .allowed)
+    }
+
+    func testKeepsTheTemporaryFoldersOfAppsThatAreOpen() {
+        for path in [
+            "/private/var/folders", "/private/var/folders/ab", "/private/var/folders/ab/c1",
+            "/private/var/folders/ab/c1/T", "/private/var/folders/ab/c1/0/com.apple.x",
+        ] { assertBlocked(path) }
+        XCTAssertEqual(
+            policy.verdict(for: "/private/var/folders/ab/c1/T/big.tmp"), .caution(.temporaryData))
+    }
+
+    func testWarnsAboutDataInsideContainersOfAppleApps() {
+        let library = "/Users/me/Library"
+        for path in [
+            "Group Containers/group.com.apple.VoiceMemos.shared/Recordings/a.m4a",
+            "Group Containers/group.com.apple.notes/NoteStore.sqlite",
+            "Containers/com.apple.freeform/Data", "Reminders/x", "Messages/Attachments/a.mov",
+        ] { XCTAssertEqual(policy.verdict(for: "\(library)/\(path)"), .caution(.personalLibrary), path) }
+        for path in ["HomeKit", "Application Support/CloudDocs", "Containers/com.apple.mail/Data/x"] {
+            XCTAssertEqual(policy.verdict(for: "\(library)/\(path)"), .caution(.ownedByApple), path)
+        }
+        for path in ["Caches/com.apple.Safari", "Containers/com.apple.mail/Data/Library/Caches/x"] {
+            XCTAssertEqual(policy.verdict(for: "\(library)/\(path)"), .allowed, path)
+        }
+    }
+
+    func testWarnsAboutCloudFoldersInTheHomeFolder() {
+        for name in ["Dropbox", "Dropbox (Work)", "My Drive", "OneDrive - Acme", "Nextcloud"] {
+            XCTAssertEqual(
+                policy.verdict(for: "/Users/me/\(name)/a.mov"), .caution(.syncedWithCloud), name)
+        }
+        XCTAssertEqual(policy.verdict(for: "/Users/me/Movies/Dropbox/a.mov"), .allowed)
+    }
+
+    func testFindsItemsInTheTrash() {
+        for path in ["/Users/me/.Trash/a", "/Volumes/Backup/.Trashes/501/a", "/System/Volumes/Data/Users/me/.Trash/a"] {
+            XCTAssertTrue(policy.isInTrash(path), path)
+        }
+        XCTAssertFalse(policy.isInTrash("/Users/me/Trash/a"))
+    }
+
+    func testIsFastEnoughForThousandsOfItems() {
+        let start = Date()
+        for index in 0..<10_000 { _ = policy.verdict(for: "/Users/me/.Trash/IMG_\(index).jpg") }
+        XCTAssertLessThan(Date().timeIntervalSince(start), 5)
+    }
+
+    func testTellsICloudFromOtherServices() {
+        let policy = DeletionPolicy(
+            home: "/Users/me", iCloudFolders: ["/Users/me/Desktop"], syncedFolders: ["/Volumes/X/Dropbox"])
+        for path in ["/Users/me/Desktop/a.pdf", "/Users/me/Library/Mobile Documents/com~apple~CloudDocs/a"] {
+            XCTAssertTrue(policy.isInICloud(path), path)
+            XCTAssertEqual(policy.verdict(for: path), .caution(.syncedWithCloud))
+        }
+        for path in ["/Users/me/Library/CloudStorage/Dropbox/a", "/Users/me/OneDrive/a", "/Volumes/X/Dropbox/a"] {
+            XCTAssertFalse(policy.isInICloud(path), path)
+            XCTAssertEqual(policy.verdict(for: path), .caution(.syncedWithCloud))
         }
     }
 

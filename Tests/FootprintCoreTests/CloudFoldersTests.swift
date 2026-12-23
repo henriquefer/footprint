@@ -61,6 +61,25 @@ final class CloudFoldersTests: XCTestCase {
             [CloudFolder(name: "Desktop", path: home.path + "/Desktop", service: .iCloudDrive)])
     }
 
+    func testFindsFoldersOfOtherServicesInTheHomeFolder() throws {
+        let home = try TemporaryFolder()
+        let outside = try TemporaryFolder()
+        try home.folder("Nextcloud")
+        try home.folder("Dropbox")
+        try home.folder("Movies")
+        try home.file(".dropbox/info.json")
+        let info = """
+            {"personal": {"path": "\(home.path)/Dropbox", "host": 1}, "business": {"path": "\(outside.path)"}}
+            """
+        try Data(info.utf8).write(to: URL(fileURLWithPath: home.path + "/.dropbox/info.json"))
+
+        let found = CloudFolders.discover(home: home.path)
+        XCTAssertEqual(
+            Set(found.map(\.path)), [home.path + "/Nextcloud", home.path + "/Dropbox", outside.path])
+        XCTAssertEqual(
+            Set(CloudFolders.dropboxFolders(home: home.path)), [home.path + "/Dropbox", outside.path])
+    }
+
     func testNames() {
         XCTAssertEqual(
             CloudFolders.appName(fileName: "com~apple~Pages", displayName: "Pages — Documents"),

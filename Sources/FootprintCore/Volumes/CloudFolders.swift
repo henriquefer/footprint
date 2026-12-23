@@ -15,6 +15,41 @@ public enum CloudFolders {
         "ProtonDrive": "Proton Drive",
     ]
 
+    /// Services that can also keep a normal folder in the home folder.
+    private static let homeFolderPrefixes = [
+        "dropbox", "google drive", "my drive", "onedrive", "creative cloud files", "nextcloud",
+        "owncloud", "pcloud", "proton drive", "synologydrive", "tresorit", "yandex.disk",
+    ]
+    private static let homeFolderNames: Set<String> = [
+        "box", "box sync", "kdrive", "mega", "megasync", "seafile", "sync", "syncthing",
+    ]
+
+    /// Returns `true` when a cloud service normally uses this name for its folder in the home folder.
+    static func isSyncedFolderName(_ name: String) -> Bool {
+        let name = name.lowercased()
+        return homeFolderNames.contains(name) || homeFolderPrefixes.contains(where: name.hasPrefix)
+    }
+
+    /// The Desktop and the Documents folder, when iCloud keeps them in sync.
+    public static func iCloudHomeFolders(home: String) -> [String] {
+        #if os(macOS)
+        ["Desktop", "Documents"].map { "\(home)/\($0)" }.filter {
+            FileManager.default.isUbiquitousItem(at: URL(fileURLWithPath: $0, isDirectory: true))
+        }
+        #else
+        []
+        #endif
+    }
+
+    /// The Dropbox folders, also when they are on another disk. Dropbox writes them in a file.
+    public static func dropboxFolders(home: String) -> [String] {
+        struct Account: Decodable { var path: String }
+        guard let data = FileManager.default.contents(atPath: home + "/.dropbox/info.json"),
+            let accounts = try? JSONDecoder().decode([String: Account].self, from: data)
+        else { return [] }
+        return accounts.values.map(\.path).filter { $0.hasPrefix("/") }.sorted()
+    }
+
     public static func discover(home: String) -> [CloudFolder] {
         #if os(macOS)
         discover(
@@ -57,8 +92,13 @@ public enum CloudFolders {
         let others = children(of: home + "/Library/CloudStorage")
             .filter { !$0.name.lowercased().hasPrefix("icloud") }
             .map { CloudFolder(name: providerName($0.name), path: $0.path, service: .thirdParty) }
+        let homeFolders = children(of: home).filter { isSyncedFolderName($0.name) }
+            .map { CloudFolder(name: $0.name, path: $0.path, service: .thirdParty) }
+        let known = Set((others + homeFolders).map(\.path))
+        let dropbox = dropboxFolders(home: home).filter { !known.contains($0) && isRealFolder($0) }
+            .map { CloudFolder(name: "Dropbox", path: $0, service: .thirdParty) }
 
-        return folders + sorted(apps) + sorted(others)
+        return folders + sorted(apps) + sorted(others + homeFolders + dropbox)
     }
 
     /// Prefers the name that Finder shows. Else takes the last part of an identifier.
@@ -85,7 +125,13 @@ public enum CloudFolders {
     }
 
     private static func hasContent(_ path: String) -> Bool {
-        let names = (try? FileManager.default.contentsOfDirectory(atPath: path)) ?? []
+        #if canImport(Darwin)
+        // To list a folder that is only in iCloud downloads its list of names. Keep it unread.
+        var info = stat()
+        if lstat(path, &info) == 0, info.st_flags & 0x4000_0000 != 0 { return true }
+        #endif
+        // Keep a folder without permission, so that the report can tell about it.
+        guard let names = try? FileManager.default.contentsOfDirectory(atPath: path) else { return true }
         // Finder leaves this file in folders that are otherwise empty.
         return names.contains { $0 != ".DS_Store" }
     }

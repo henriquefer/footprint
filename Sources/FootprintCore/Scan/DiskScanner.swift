@@ -79,7 +79,7 @@ public struct DiskScanner: Sendable {
         progress: (@Sendable (ScanProgress) -> Void)? = nil
     ) async throws -> ScanResult {
         try Task.checkCancellation()
-        let session = try ScanSession(path: path, options: options, progress: progress)
+        let session = ScanSession(start: .folder(path), options: options, progress: progress)
         return try await run(session).makeResult()
     }
 
@@ -90,13 +90,14 @@ public struct DiskScanner: Sendable {
         try Task.checkCancellation()
         var options = options
         options.minimumNodeSize = .max
-        return try await run(ScanSession(measuring: paths, options: options)).makeReclaimableSize()
+        let session = ScanSession(start: .items(paths), options: options, progress: nil)
+        return try await run(session).makeReclaimableSize()
     }
 
     private func run(_ session: ScanSession) async throws -> ScanSession {
         try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
-                session.start { continuation.resume(with: $0) }
+                session.run { continuation.resume(with: $0) }
             }
         } onCancel: {
             session.cancel()
@@ -107,6 +108,12 @@ public struct DiskScanner: Sendable {
 
 /// Shared state of one scan. `condition` protects every `var`.
 private final class ScanSession: @unchecked Sendable {
+    enum Start {
+        case folder(String)
+        /// Measures what the deletion of these items frees.
+        case items([String])
+    }
+
     private struct WorkItem {
         var node: UInt32
         var path: String
@@ -177,8 +184,9 @@ private final class ScanSession: @unchecked Sendable {
 
     private let options: ScanOptions
     private let progressHandler: (@Sendable (ScanProgress) -> Void)?
-    private let rootPath: String
+    private let start: Start
     private let measuresReclaimable: Bool
+    private var rootPath = ""
     /// The items of a measurement. Each has one node, in the same order.
     private var measuredPaths: [String] = []
     private let startDate = Date()
@@ -201,75 +209,85 @@ private final class ScanSession: @unchecked Sendable {
     private var lastProgressDate = Date.distantPast
     private var completion: ((Result<Void, any Error>) -> Void)?
 
-    init(
-        path: String,
-        options: ScanOptions,
-        progress: (@Sendable (ScanProgress) -> Void)?
-    ) throws {
+    init(start: Start, options: ScanOptions, progress: (@Sendable (ScanProgress) -> Void)?) {
+        self.start = start
         self.options = options
         self.progressHandler = progress
-        measuresReclaimable = false
+        if case .items = start { measuresReclaimable = true } else { measuresReclaimable = false }
+    }
 
+    /// The first thread opens the starting point, because a disk can block even this step.
+    func run(completion: @escaping (Result<Void, any Error>) -> Void) {
+        condition.lock()
+        self.completion = completion
+        condition.unlock()
+
+        startThread(0) { [self] in
+            do {
+                switch start {
+                case .folder(let path): try openFolder(path)
+                case .items(let paths): openItems(paths)
+                }
+            } catch {
+                return complete(.failure(error))
+            }
+            condition.lock()
+            runningThreads = max(1, options.threadCount)
+            let threadCount = runningThreads
+            condition.unlock()
+            for index in 1..<threadCount { startThread(index) { [self] in work() } }
+            work()
+        }
+    }
+
+    private func startThread(_ index: Int, _ body: @escaping @Sendable () -> Void) {
+        let thread = Thread {
+            ThreadPolicy.preventSideEffects()
+            body()
+        }
+        thread.name = "Footprint scan \(index)"
+        thread.qualityOfService = .userInitiated
+        thread.start()
+    }
+
+    private func openFolder(_ path: String) throws {
         // Resolve a symbolic link in the starting path. The scan itself never follows links.
-        let resolved = PathTools.resolvingSymbolicLinks(path)
-        rootPath = resolved
-
+        let path = PathTools.resolvingSymbolicLinks(path)
         let root: (node: FileTree.Node, device: Int32)
         do {
-            root = try DirectoryReaders.make(includePrivateSize: false).probe(path: resolved) { entry in
+            root = try DirectoryReaders.make(includePrivateSize: false).probe(path: path) { entry in
                 (Self.makeNode(entry, parent: 0, nameOffset: 0, isPackage: false), entry.deviceID)
             }
         } catch {
-            throw ScanError.cannotOpen(path: resolved, code: error.code)
+            throw ScanError.cannotOpen(path: path, code: error.code)
         }
+        rootPath = path
         nodes.append(root.node)
         if root.node.flags.contains(.directory), !root.node.flags.contains(.dataless) {
-            queue.append(WorkItem(node: 0, path: resolved, device: root.device))
+            queue.append(WorkItem(node: 0, path: path, device: root.device))
         }
     }
 
     /// Puts all the items in one folder that exists only in memory. So links and clones across the
     /// items count together.
-    init(measuring paths: [String], options: ScanOptions) {
-        var paths = paths
-        self.options = options
-        progressHandler = nil
-        measuresReclaimable = true
-        rootPath = ""
+    private func openItems(_ paths: [String]) {
         nodes.append(FileTree.Node(parent: 0, nameOffset: 0, nameLength: 0, flags: .directory))
-
         let reader = DirectoryReaders.make(includePrivateSize: true)
         var batch = Batch()
-        // An item can disappear before this step. It frees nothing then.
-        paths.removeAll { path in
+        for path in paths {
+            // An item can disappear before this step. It frees nothing then.
             let entry = try? reader.probe(path: path) { $0 }
-            guard var entry, !entry.isMountPoint else { return true }
+            guard var entry, !entry.isMountPoint else { continue }
+            measuredPaths.append(path)
             let folder = WorkItem(
                 node: 0, path: (path as NSString).deletingLastPathComponent, device: entry.deviceID)
             Array((path as NSString).lastPathComponent.utf8).withUnsafeBytes { bytes in
                 entry.name = bytes
                 collect(entry, in: folder, into: &batch)
             }
-            return false
         }
-        measuredPaths = paths
         activeWorkers = 1
         commit(batch, item: WorkItem(node: 0, path: "", device: 0), failure: nil)
-    }
-
-    func start(completion: @escaping (Result<Void, any Error>) -> Void) {
-        condition.lock()
-        self.completion = completion
-        runningThreads = max(1, options.threadCount)
-        let threadCount = runningThreads
-        condition.unlock()
-
-        for index in 0..<threadCount {
-            let thread = Thread { [self] in work() }
-            thread.name = "Footprint scan \(index)"
-            thread.qualityOfService = .userInitiated
-            thread.start()
-        }
     }
 
     func cancel() {
@@ -277,17 +295,14 @@ private final class ScanSession: @unchecked Sendable {
         isCancelled = true
         queue.removeAll()
         condition.broadcast()
-        // Do not wait for the threads. A network disk that does not answer can block them for long.
-        let completion = completion
-        self.completion = nil
         condition.unlock()
-        completion?(.failure(CancellationError()))
+        // Do not wait for the threads. A network disk that does not answer can block them for long.
+        complete(.failure(CancellationError()))
     }
 
     // MARK: Worker
 
     private func work() {
-        ThreadPolicy.preventSideEffects()
         let reader = DirectoryReaders.make(includePrivateSize: measuresReclaimable)
         var batch = Batch()
 
@@ -458,7 +473,7 @@ private final class ScanSession: @unchecked Sendable {
         nodes[parent].modified = max(nodes[parent].modified, batch.folded.modified)
         nodes[parent].accessed = max(nodes[parent].accessed, batch.folded.accessed)
 
-        if let failure, [ENOENT, ENOTDIR].contains(failure.code), item.node != 0 {
+        if let failure, [ENOENT, ENOTDIR, ELOOP].contains(failure.code), item.node != 0 {
             // Another program deleted the folder during the scan.
             nodes[parent].flags.insert(.removed)
         } else if failure != nil {
@@ -521,14 +536,18 @@ private final class ScanSession: @unchecked Sendable {
     private func finishThread() {
         condition.lock()
         runningThreads -= 1
-        guard runningThreads == 0, let completion else {
-            condition.unlock()
-            return
-        }
-        self.completion = nil
-        let wasCancelled = isCancelled
+        let isLast = runningThreads == 0
         condition.unlock()
-        completion(wasCancelled ? .failure(CancellationError()) : .success(()))
+        // After a cancellation the completion was already called.
+        if isLast { complete(.success(())) }
+    }
+
+    private func complete(_ result: Result<Void, any Error>) {
+        condition.lock()
+        let completion = completion
+        self.completion = nil
+        condition.unlock()
+        completion?(result)
     }
 
     /// Call this only after the scan is complete. No thread uses the state then.

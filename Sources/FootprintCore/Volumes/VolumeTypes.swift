@@ -93,7 +93,10 @@ public struct ContainerUsage: Sendable, Hashable {
 /// A frozen copy of a volume. It keeps the blocks of files that were deleted after its creation.
 public struct LocalSnapshot: Identifiable, Hashable, Sendable {
     public enum Origin: Sendable {
+        /// A local snapshot that Time Machine makes each hour.
         case timeMachine
+        /// A finished backup on a Time Machine disk.
+        case timeMachineBackup
         case systemUpdate
         case other
     }
