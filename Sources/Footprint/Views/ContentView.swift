@@ -134,7 +134,7 @@ private struct AccessBanner: View {
         case .turnOn:
             "Without it, macOS hides the Trash, Mail and other folders. Turn on Footprint in Privacy & Security > Full Disk Access."
         case .reopen:
-            "macOS gives the access only when the app starts. If Footprint is not in the list, add it with the + button."
+            "macOS can wait with the access until the app starts again. If Footprint is not in the list, add it with the + button."
         case .reset:
             "The permission can be for an earlier version of the app, or for some folders only. Reset it, then turn on full access again."
         }

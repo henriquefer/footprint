@@ -70,7 +70,7 @@ enum FullDiskAccess {
 final class AccessGuide {
     enum Step {
         case turnOn
-        /// The person was in System Settings, so the permission waits for the next start of the app.
+        /// The person was in System Settings. macOS can wait with the access until the app starts again.
         case reopen
         /// The app opened again and still has no access.
         case reset
@@ -78,7 +78,7 @@ final class AccessGuide {
 
     /// `nil` when there is nothing to tell the person.
     private(set) var step: Step?
-    private var isInSettings = false
+    private var wasInSettings = false
 
     private static let reopenedArgument = "--reopened-for-full-disk-access"
     private static let hiddenKey = "buildWithoutAccessMessage"
@@ -97,15 +97,18 @@ final class AccessGuide {
     func openSettings() {
         FullDiskAccess.openSettings()
         step = .reopen
-        isInSettings = true
     }
 
-    /// Checks one time after System Settings. macOS can ask the person at each check, and the answer
-    /// makes the app active again, so a check at each activation could never end.
+    func settingsBecameActive() {
+        wasInSettings = true
+    }
+
+    /// Checks one time after each visit to System Settings. macOS can ask the person at each check, and
+    /// the answer makes the app active again, so a check at each activation could never end.
     func appBecameActive() {
-        guard isInSettings else { return }
-        isInSettings = false
-        if FullDiskAccess.currentState() == .granted { step = nil }
+        guard wasInSettings, step != nil else { return }
+        wasInSettings = false
+        step = FullDiskAccess.currentState() == .granted ? nil : .reopen
     }
 
     func reset() async {

@@ -33,7 +33,7 @@ low and some items are missing.
 1. Turn on Footprint in **System Settings > Privacy & Security > Full Disk Access**. If it is not in
    the list, add it with the **+** button.
 2. If macOS asks for folders (macOS 27.3 and later), allow the full disk and not only some folders.
-3. Quit Footprint and open it again. macOS gives the access only when the app starts.
+3. If the message in Footprint stays, click **Reopen Footprint**, or quit the app and open it again.
 
 An ad hoc signature gives each build its own identity. So after an update the switch can be on while
 macOS refuses the new build. Then click **Reset Permission** in Footprint, or remove the entry with
