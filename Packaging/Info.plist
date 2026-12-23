@@ -26,8 +26,6 @@
     <string>14.0</string>
     <key>NSHighResolutionCapable</key>
     <true/>
-    <key>NSSupportsAutomaticTermination</key>
-    <true/>
     <key>NSSupportsSuddenTermination</key>
     <false/>
     <key>NSHumanReadableCopyright</key>
