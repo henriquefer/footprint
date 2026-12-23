@@ -49,6 +49,9 @@ jobs:
           test -d "$mount/Footprint.app"
           test -L "$mount/Applications"
           test "$(readlink "$mount/Applications")" = /Applications
+          # Without these files the window has no picture and no layout.
+          test -f "$mount/.background.tiff"
+          test -f "$mount/.DS_Store"
           codesign --verify --strict --verbose=2 "$mount/Footprint.app"
 
           archs=" $(lipo -archs "$mount/Footprint.app/Contents/MacOS/Footprint") "

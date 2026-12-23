@@ -8,8 +8,8 @@ set -euo pipefail
 
 cd "$(dirname "$0")/.."
 
-# The last versions that run on the Python of the Command Line Tools (3.9).
-dmgbuild_packages=(dmgbuild==1.6.5 ds_store==1.3.1 mac_alias==2.2.2)
+# Older versions write a link to the background picture that Finder in macOS 26 cannot follow.
+dmgbuild_packages=(dmgbuild==2.0.0 ds_store==1.3.4 mac_alias==2.2.4)
 
 work=""
 trap 'if [ -n "$work" ]; then rm -rf "$work"; fi' EXIT
@@ -19,9 +19,9 @@ die() {
     exit 1
 }
 
-# Fails when Python or the network is missing.
+# Fails when the network or Python 3.11 is missing. The Command Line Tools have an older Python.
 install_dmgbuild() {
-    command -v python3 >/dev/null &&
+    python3 -c 'import sys; sys.exit(sys.version_info < (3, 11))' &&
         python3 -m venv "$work/venv" &&
         "$work/venv/bin/pip" install --quiet --disable-pip-version-check "${dmgbuild_packages[@]}"
 }
@@ -61,7 +61,7 @@ work=$(mktemp -d)
 if install_dmgbuild; then
     styled_dmg
 else
-    echo "warning: cannot install dmgbuild. Making a plain disk image." >&2
+    echo "warning: dmgbuild needs Python 3.11 and the network. Making a plain disk image." >&2
     plain_dmg
 fi
 
