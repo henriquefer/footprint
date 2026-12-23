@@ -1,0 +1,34 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#1b5cae"/>
+      <stop offset="1" stop-color="#0a2f63"/>
+    </linearGradient>
+    <filter id="shadow" x="-20%" y="-20%" width="140%" height="140%">
+      <feDropShadow dx="0" dy="12" stdDeviation="14" flood-color="#000000" flood-opacity="0.28"/>
+    </filter>
+    <filter id="lift" x="-20%" y="-20%" width="140%" height="140%">
+      <feDropShadow dx="0" dy="8" stdDeviation="9" flood-color="#04183a" flood-opacity="0.35"/>
+    </filter>
+    <clipPath id="sole">
+      <path d="M346 498C346 418 418 372 512 374C620 377 694 434 692 528C690 608 654 652 652 730C650 814 598 864 522 862C446 860 400 808 404 742C408 686 434 660 420 624C398 576 346 570 346 498Z"/>
+    </clipPath>
+  </defs>
+  <path fill="url(#bg)" filter="url(#shadow)" d="M641.2 100.0C722.6 100.0 763.3 100.0 807.2 113.9C855.0 131.3 892.7 169.0 910.1 216.8C924.0 260.7 924.0 301.4 924.0 382.8L924.0 641.2C924.0 722.6 924.0 763.3 910.1 807.2C892.7 855.0 855.0 892.7 807.2 910.1C763.3 924.0 722.6 924.0 641.2 924.0L382.8 924.0C301.4 924.0 260.7 924.0 216.8 910.1C169.0 892.7 131.3 855.0 113.9 807.2C100.0 763.3 100.0 722.6 100.0 641.2L100.0 382.8C100.0 301.4 100.0 260.7 113.9 216.8C131.3 169.0 169.0 131.3 216.8 113.9C260.7 100.0 301.4 100.0 382.8 100.0Z"/>
+  <path fill="none" stroke="#ffffff" stroke-opacity="0.16" stroke-width="3" d="M642.0 101.5C722.8 101.5 763.1 101.5 806.6 115.2C854.1 132.5 891.5 169.9 908.8 217.4C922.5 260.9 922.5 301.2 922.5 382.0L922.5 642.0C922.5 722.8 922.5 763.1 908.8 806.6C891.5 854.1 854.1 891.5 806.6 908.8C763.1 922.5 722.8 922.5 642.0 922.5L382.0 922.5C301.2 922.5 260.9 922.5 217.4 908.8C169.9 891.5 132.5 854.1 115.2 806.6C101.5 763.1 101.5 722.8 101.5 642.0L101.5 382.0C101.5 301.2 101.5 260.9 115.2 217.4C132.5 169.9 169.9 132.5 217.4 115.2C260.9 101.5 301.2 101.5 382.0 101.5Z"/>
+  <g transform="translate(512 530) scale(1.05) translate(-534 -544)" filter="url(#lift)">
+    <g clip-path="url(#sole)">
+      <rect x="300" y="340" width="232" height="278" rx="20" fill="#eef6ff"/>
+      <rect x="552" y="340" width="180" height="166" rx="20" fill="#9ccbfb"/>
+      <rect x="552" y="526" width="180" height="92" rx="20" fill="#4a9bf2"/>
+      <rect x="300" y="638" width="260" height="92" rx="20" fill="#86bdf8"/>
+      <rect x="580" y="638" width="150" height="92" rx="20" fill="#cce3fd"/>
+      <rect x="300" y="750" width="430" height="140" rx="20" fill="#cce3fd"/>
+    </g>
+    <ellipse cx="384" cy="279" rx="58" ry="74" transform="rotate(-10 384 279)" fill="#eef6ff"/>
+    <ellipse cx="496" cy="249" rx="41" ry="51" transform="rotate(-3 496 249)" fill="#cce3fd"/>
+    <ellipse cx="587" cy="264" rx="36" ry="45" transform="rotate(6 587 264)" fill="#b4d7fc"/>
+    <ellipse cx="663" cy="303" rx="32" ry="40" transform="rotate(16 663 303)" fill="#9ccbfb"/>
+    <ellipse cx="722" cy="362" rx="28" ry="35" transform="rotate(26 722 362)" fill="#86bdf8"/>
+  </g>
+</svg>

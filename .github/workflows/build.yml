@@ -1,0 +1,75 @@
+name: Build
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+    paths-ignore: ["**.md"]
+  workflow_dispatch:
+
+# macOS minutes are expensive: a newer push replaces the run of the same branch.
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+# Needed to create the release of a tag.
+permissions:
+  contents: write
+
+defaults:
+  run:
+    # GitHub runs this with -e and -o pipefail.
+    shell: bash
+
+jobs:
+  build:
+    runs-on: macos-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          # The build number is the number of commits.
+          fetch-depth: 0
+
+      - name: Test
+        run: swift test
+
+      - name: Make the disk image
+        run: scripts/make-dmg.sh
+
+      - name: Check the disk image
+        run: |
+          dmg="dist/Footprint-$(tr -d '[:space:]' < VERSION).dmg"
+          hdiutil verify "$dmg"
+
+          mount="$RUNNER_TEMP/dmg"
+          hdiutil attach "$dmg" -nobrowse -readonly -mountpoint "$mount"
+          trap 'hdiutil detach "$mount" -force' EXIT
+
+          test -d "$mount/Footprint.app"
+          test -L "$mount/Applications"
+          test "$(readlink "$mount/Applications")" = /Applications
+          codesign --verify --strict --verbose=2 "$mount/Footprint.app"
+
+          archs=" $(lipo -archs "$mount/Footprint.app/Contents/MacOS/Footprint") "
+          echo "Architectures:$archs"
+          [[ "$archs" == *" arm64 "* && "$archs" == *" x86_64 "* ]]
+
+      - uses: actions/upload-artifact@v6
+        with:
+          name: Footprint-dmg
+          path: dist/*.dmg
+          if-no-files-found: error
+
+      - name: Create the release
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version="$(tr -d '[:space:]' < VERSION)"
+          if [[ "$GITHUB_REF_NAME" != "v$version" ]]; then
+            echo "The tag $GITHUB_REF_NAME does not match the VERSION file ($version)." >&2
+            exit 1
+          fi
+          gh release create "$GITHUB_REF_NAME" dist/*.dmg \
+            --title "Footprint $version" --generate-notes --verify-tag

@@ -1,0 +1,48 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleDevelopmentRegion</key>
+    <string>en</string>
+    <key>CFBundleExecutable</key>
+    <string>Footprint</string>
+    <key>CFBundleIconFile</key>
+    <string>AppIcon</string>
+    <key>CFBundleIdentifier</key>
+    <string>io.github.henriquefer.footprint</string>
+    <key>CFBundleInfoDictionaryVersion</key>
+    <string>6.0</string>
+    <key>CFBundleName</key>
+    <string>Footprint</string>
+    <key>CFBundlePackageType</key>
+    <string>APPL</string>
+    <key>CFBundleShortVersionString</key>
+    <string>__VERSION__</string>
+    <key>CFBundleVersion</key>
+    <string>__BUILD__</string>
+    <key>LSApplicationCategoryType</key>
+    <string>public.app-category.utilities</string>
+    <key>LSMinimumSystemVersion</key>
+    <string>14.0</string>
+    <key>NSHighResolutionCapable</key>
+    <true/>
+    <key>NSSupportsAutomaticTermination</key>
+    <true/>
+    <key>NSSupportsSuddenTermination</key>
+    <false/>
+    <key>NSHumanReadableCopyright</key>
+    <string>Copyright © 2026 henriquefer. MIT License.</string>
+    <key>NSDesktopFolderUsageDescription</key>
+    <string>Footprint reads file sizes on your Desktop. It does not read or send file contents.</string>
+    <key>NSDocumentsFolderUsageDescription</key>
+    <string>Footprint reads file sizes in your Documents folder. It does not read or send file contents.</string>
+    <key>NSDownloadsFolderUsageDescription</key>
+    <string>Footprint reads file sizes in your Downloads folder. It does not read or send file contents.</string>
+    <key>NSRemovableVolumesUsageDescription</key>
+    <string>Footprint reads file sizes on removable disks. It does not read or send file contents.</string>
+    <key>NSNetworkVolumesUsageDescription</key>
+    <string>Footprint reads file sizes on network disks. It does not read or send file contents.</string>
+    <key>NSFileProviderDomainUsageDescription</key>
+    <string>Footprint reads file sizes in your cloud folders. It does not read or send file contents.</string>
+</dict>
+</plist>
